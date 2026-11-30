@@ -23,7 +23,7 @@ const step = async (name, fn) => { try { await fn(); } catch (e) { console.log('
     await P.click('#screenBtn');
     let s = await live(L, 1); ok(s.filter((x) => x.w > 0).length === 1, 'Lucas vê a tela do Pedro: ' + JSON.stringify(s));
     s = await live(M, 1); ok(s.filter((x) => x.w > 0).length === 1, 'Maria vê a tela do Pedro: ' + JSON.stringify(s));
-    s = await live(P, 1); ok(s.filter((x) => x.w > 0).length === 1, 'Pedro vê a própria tela: ' + JSON.stringify(s));
+    ok(await P.locator('#tiles .tile.screen .selfshare', { hasText: 'Você está compartilhando a tela' }).count() === 1 && await P.locator('#tiles .tile.screen video').count() === 0, 'Pedro vê um cartão parado no lugar da própria tela (sem espelho infinito)');
     ok(await L.locator('#tiles .tile.screen.focus').count() === 1, 'a tela compartilhada vira o quadro grande sozinha');
     ok(await P.locator('#tiles .tile.focus').count() === 0, 'quem compartilha continua vendo a grade');
     const snd = await L.evaluate(async () => { await new Promise((r) => setTimeout(r, 1000)); const a = [...document.querySelectorAll('audio')].filter((x) => x.srcObject); return { tela: a.filter((x) => x.srcObject.getVideoTracks().length && x.srcObject.getAudioTracks().length && !x.paused).length, voz: a.filter((x) => !x.srcObject.getVideoTracks().length && x.srcObject.getAudioTracks().length && !x.paused).length }; });

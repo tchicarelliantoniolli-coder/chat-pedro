@@ -61,6 +61,14 @@ const step = async (name, fn) => { try { await fn(); } catch (e) { console.log('
     await P.click('#screenBtn'); await P.waitForTimeout(2500); // volta ao normal para o proximo passo
   });
 
+  await step('placa de video e cartao', async () => {
+    const codec = await L.evaluate(async () => { for (const pc of window.__pcs) for (const r of (await pc.getStats()).values()) if (r.type === 'inbound-rtp' && r.kind === 'video' && r.codecId) { const c = (await pc.getStats()).get(r.codecId); return c && c.mimeType; } return null; });
+    ok(/H264/i.test(codec || ''), 'tela vai em H.264 (codificado pela placa de video quando o PC tem): ' + codec);
+    ok(await P.locator('#tiles .tile.screen video').count() === 0, 'quem compartilha nao desenha a propria tela (sem espelho infinito)');
+    await P.locator('#tiles .tile.screen').click(); await P.waitForTimeout(300);
+    await P.screenshot({ path: SP + '/24-cartao.png' });
+  });
+
   await step('limite do video', async () => {
     const enc = await P.evaluate(async () => {
       const pc = window.__pcs.find((x) => x.connectionState === 'connected');

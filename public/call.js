@@ -270,6 +270,7 @@
     peers.set(id, p);
     for (const [track, stream] of localTracks()) {
       const sender = pc.addTrack(track, stream);
+      preferHw(pc, sender);
       p.senders.set(track.id, sender);
       if (track.kind === "audio" && track === micTrack()) p.micSender = sender; // (o som da tela tem o seu proprio)
     }
@@ -425,16 +426,34 @@
     } catch (e) { console.warn(e); }
   };
 
-  function addTrackToAll(track, stream) {
-    for (const p of peers.values()) p.senders.set(track.id, p.pc.addTrack(track, stream));
+  // Video codificado pela PLACA DE VIDEO quando der: o H.264 tem codificador de hardware em quase todo PC (Intel, NVIDIA,
+  // AMD), Mac e Chromebook; o VP8 (padrao do navegador) e sempre feito pelo processador e travava o PC de quem compartilha.
+  // So muda a ordem de preferencia: se o outro lado nao tiver H.264, cai no VP8 como antes.
+  const h264First = (() => {
+    try {
+      const caps = (window.RTCRtpReceiver && RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities("video")) || null;
+      if (!caps || !caps.codecs.some((c) => /h264/i.test(c.mimeType))) return null;
+      // H.264 "constrained baseline" com packetization-mode=1 primeiro (o que os codificadores de hardware aceitam)
+      const rank = (c) => (/h264/i.test(c.mimeType) ? (/packetization-mode=1/.test(c.sdpFmtpLine || "") ? (/profile-level-id=42e0/.test(c.sdpFmtpLine || "") ? 0 : 1) : 2) : 3);
+      return caps.codecs.slice().sort((a, b) => rank(a) - rank(b));
+    } catch { return null; }
+  })();
+  function preferHw(pc, sender) {
+    if (!h264First || !sender || !sender.track || sender.track.kind !== "video") return;
+    const tr = pc.getTransceivers().find((x) => x.sender === sender);
+    if (tr && tr.setCodecPreferences) { try { tr.setCodecPreferences(h264First); } catch {} }
   }
+  function addTrackToAll(track, stream) {
+    for (const p of peers.values()) { const sd = p.pc.addTrack(track, stream); preferHw(p.pc, sd); p.senders.set(track.id, sd); }
+  }
+  // quantas imagens a captura da tela ja gerou aqui (-1 = o navegador nao sabe dizer)
+  const localFrames = (t) => { try { const x = t.stats; return x && typeof x.totalFrames === "number" ? x.totalFrames : -1; } catch { return -1; } };
   // Diagnostico da tela de quem compartilha (pedido por quem nao recebe imagem): a imagem sai daqui?
   async function screenDiag() {
     if (!screenStream) return null;
     const t = screenStream.getVideoTracks()[0];
     if (!t) return null;
     const st = t.getSettings ? t.getSettings() : {};
-    const own = tiles.get(socket.id + ":screen"), v = own && own.querySelector("video");
     let encoded = 0, sent = 0, why = "";
     for (const p of peers.values()) {
       for (const sd of p.pc.getSenders()) {
@@ -442,7 +461,7 @@
         try { for (const r of (await sd.getStats()).values()) if (r.type === "outbound-rtp") { encoded += r.framesEncoded || 0; sent += r.framesSent || 0; if (r.qualityLimitationReason && r.qualityLimitationReason !== "none") why = r.qualityLimitationReason; } } catch {}
       }
     }
-    return { live: t.readyState === "live", muted: !!t.muted, w: st.width || 0, h: st.height || 0, surface: st.displaySurface || "", local: v ? v.videoWidth : -1, encoded, sent, why };
+    return { live: t.readyState === "live", muted: !!t.muted, w: st.width || 0, h: st.height || 0, surface: st.displaySurface || "", local: localFrames(t), encoded, sent, why };
   }
   // quanto chegou aqui da tela de outra pessoa
   async function screenRecv(id, stream) {
@@ -467,7 +486,8 @@
         const tr = p.pc.getTransceivers().find((x) => x.sender === s);
         if (tr && tr.direction !== "inactive" && tr.direction !== "stopped") { try { tr.direction = "inactive"; } catch {} }
       }
-      p.senders.set(t.id, p.pc.addTrack(t, screenStream));
+      const sd = p.pc.addTrack(t, screenStream); preferHw(p.pc, sd);
+      p.senders.set(t.id, sd);
     }
   }
   function removeTrackFromAll(track) {
@@ -623,7 +643,7 @@
     setTimeout(async () => {
       if (screenStream !== mine) return;
       const d = await screenDiag();
-      if (d && d.live && d.local === 0) setNote("Sua tela não está gerando imagem: os outros não conseguem ver. Pare e compartilhe a \"Tela inteira\" (janela minimizada ou jogo em tela cheia fica preto).", true);
+      if (d && d.live && (d.local === 0 || (d.local < 0 && peers.size && !d.encoded))) setNote("Sua tela não está gerando imagem: os outros não conseguem ver. Pare e compartilhe a \"Tela inteira\" (janela minimizada ou jogo em tela cheia fica preto).", true);
     }, 6000);
   }
   function stopScreen() {
@@ -875,7 +895,20 @@
     // midia: video se tiver, senao o avatar grande
     let video = el.querySelector("video");
     const hasVideo = stream && stream.getVideoTracks().some((t) => t.readyState === "live");
-    if (hasVideo) {
+    // a propria tela: um cartao parado no lugar da imagem. Mostrar a propria tela dentro dela mesma fazia um
+    // "espelho infinito" (cada quadro diferente do anterior: o PC codificava sem parar) e gastava a placa de video.
+    let card = el.querySelector(".selfshare");
+    if (opts.selfShare) {
+      video?.remove(); el.querySelector(".av")?.remove();
+      if (!card) {
+        card = document.createElement("div"); card.className = "selfshare";
+        const ic = icon("uscreen"); const t = document.createElement("b"); t.textContent = "Você está compartilhando a tela";
+        const st = document.createElement("button"); st.type = "button"; st.className = "cmd danger"; st.textContent = "Parar de compartilhar";
+        st.addEventListener("click", (e) => { e.stopPropagation(); stopScreen(); });
+        card.append(ic, t, st); el.prepend(card);
+      }
+    } else card?.remove();
+    if (opts.selfShare) {} else if (hasVideo) {
       el.querySelector(".av")?.remove();
       if (!video) { video = document.createElement("video"); video.autoplay = true; video.playsInline = true; video.muted = true; el.prepend(video); }
       const vt = stream.getVideoTracks().find((t) => t.readyState === "live");
@@ -1008,7 +1041,7 @@
       want.push(videoTile(m.id + ":main", cam, {
         id: m.id, nick: m.nick, title: m.nick + (me ? " (você)" : ""), mirror: me, muted, deaf: m.deaf, volume: !me,
       }));
-      if (scr) want.push(videoTile(m.id + ":screen", scr, { id: m.id, nick: m.nick, title: "Tela de " + m.nick + (me ? " (você)" : ""), screen: true }));
+      if (scr) want.push(videoTile(m.id + ":screen", me ? null : scr, { id: m.id, nick: m.nick, title: "Tela de " + m.nick + (me ? " (você)" : ""), screen: true, selfShare: me }));
     }
     // conversa privada: quem ainda nao entrou aparece apagado; pulsando enquanto esta sendo chamado
     // (como no Discord). Clicar liga de novo.
@@ -1030,7 +1063,7 @@
     // so mexe na ordem quando ela muda de verdade: tirar um quadro da pagina fecha a tela cheia dele
     const box = $("tiles"), cur = [...box.children];
     if (cur.length !== want.length || cur.some((el, i) => el !== want[i])) box.replaceChildren(...want);
-    box.classList.toggle("avmode", !want.some((el) => el.querySelector("video")));
+    box.classList.toggle("avmode", !want.some((el) => el.querySelector("video, .selfshare")));
     for (const v of box.querySelectorAll("video")) if (v.paused) v.play().catch(() => {});
     syncFullButtons();
   }
@@ -1226,7 +1259,7 @@
     const d = w.diag, r = w.recv, who = app.dispName ? app.dispName(m.nick) : m.nick;
     if (!d || Date.now() - w.since < 8000) return "Carregando a tela...";
     if (!d.live) return "A tela de " + who + " parou. Peça para compartilhar de novo.";
-    if (d.local === 0 || (!d.encoded && (d.muted || !d.w))) return "A tela de " + who + " está sem imagem no próprio computador. Peça para parar e compartilhar a \"Tela inteira\" (janela minimizada ou jogo em tela cheia fica preto).";
+    if (d.local === 0 || (!d.encoded && (d.local < 0 || d.muted || !d.w))) return "A tela de " + who + " está sem imagem no próprio computador. Peça para parar e compartilhar a \"Tela inteira\" (janela minimizada ou jogo em tela cheia fica preto).";
     if (d.sent > 0 && r && !r.frames) return "A imagem sai do computador de " + who + ", mas não chega aqui: a internet de um de vocês está segurando o vídeo. Saiam e entrem de novo na call.";
     return "Carregando a tela... (" + (d.sent || 0) + " imagens enviadas, " + (r ? r.frames : 0) + " recebidas)";
   }

@@ -127,6 +127,10 @@ Quando pedir "igual ao Discord", faça igual de verdade e no fim diga o que não
   negociação termina. Tela sem imagem para quem assiste: `.tile.screen.loading` ("Carregando a tela...") e, depois de 6 s
   sem imagem (ou com o vídeo "mudo"), pede `call:signal { resend: true }` (até 4 vezes); quem compartilha refaz o envio
   só para essa pessoa (`resendScreen`) e quem recebe tira a imagem velha do stream (senão o `<video>` mostra a morta).
+  Leve para quem compartilha: vídeo prefere H.264 (`preferHw` + `setCodecPreferences`, codificado pela placa de vídeo no
+  Windows/Mac/Chromebook; o VP8 é sempre no processador) e quem compartilha vê um cartão parado (`.selfshare`, "Você está
+  compartilhando a tela" + "Parar") no lugar da própria tela (mostrar a tela dentro dela fazia espelho infinito e o PC
+  codificava sem parar). `localFrames` usa `track.stats.totalFrames` para saber se a captura gera imagem.
   Teste `24-tela-sem-imagem`.
   Supressão de ruído no lugar do Krisp (o Discord usa o Krisp JS, pago e licenciado só para ele): RNNoise, rede neural de
   código aberto (BSD) do pacote `@sapphi-red/web-noise-suppressor`, servido em `/vendor/ruido`; roda no navegador num
